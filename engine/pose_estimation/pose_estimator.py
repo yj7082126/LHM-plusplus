@@ -7,12 +7,15 @@
 
 import os
 import pdb
+import pickle
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image
+from tqdm import tqdm
 
 from engine.ouputs import BaseOutput
 from engine.pose_estimation.model import Model
@@ -90,6 +93,8 @@ def inverse_perspective_projection(points, K, distance):
 class PoseEstimator:
     def __init__(self, model_path, device="cuda"):
         self.device = torch.device(device)
+        self.model_path = Path(model_path)
+        self.expression_mapping = None
         self.mhmr_model = load_model(
             os.path.join(model_path, "pose_estimate", "multiHMR_896_L.pt"),
             model_path=model_path,
@@ -221,6 +226,88 @@ class PoseEstimator:
             beta=target_human["shape"][0].cpu().numpy(),
             is_full_body=True,
         )
+
+    @torch.no_grad()
+    def estimate_motion(self, img):
+        """Estimate LHM++ motion parameters and a mesh bounding box in original-image coordinates."""
+        from core.structures.bbox import Bbox
+
+        raw = self(img, is_shape=False)
+        if len(raw) == 0:
+            return None, None
+        person = int(raw["scores_det"].argmax())
+        layer = self.mhmr_model.smpl_layer[f"neutral_{self.mhmr_model.num_betas}"]
+        mesh = layer(
+            raw["rotvec"][person:person + 1], raw["shape"][person:person + 1],
+            raw["loc"][person:person + 1], raw["dist"][person:person + 1], None,
+            K=raw["K_det"][person:person + 1], expression=raw["expression"][person:person + 1],
+        )
+
+        if self.expression_mapping is None:
+            face_ids = np.load(self.model_path / "smplx/SMPL-X__FLAME_vertex_ids.npy")
+            with (self.model_path / "flame/FLAME_NEUTRAL.pkl").open("rb") as file:
+                flame = pickle.load(file, encoding="latin1")
+            flame_dirs = np.asarray(flame["shapedirs"])[:, :, 300:400].reshape(-1, 100)
+            smplx_dirs = layer.bm_x.expr_dirs[face_ids].detach().cpu().numpy().reshape(-1, 10)
+            # Match facial displacements because LHM++ replaces the SMPL-X expression basis with FLAME.
+            mapping = np.linalg.lstsq(flame_dirs.astype(np.float64), smplx_dirs, rcond=None)[0]
+            self.expression_mapping = torch.from_numpy(mapping.astype(np.float32))
+
+        height, width = img.shape[:2]
+        padded_h, padded_w = round((1 + self.pad_ratio) * height), round((1 + self.pad_ratio) * width)
+        scale = min(self.img_size / padded_w, self.img_size / padded_h)
+        pad_left = (self.img_size - int(padded_w * scale)) // 2
+        pad_top = (self.img_size - int(padded_h * scale)) // 2
+        square_offset = torch.tensor([pad_left, pad_top], device=raw["loc"].device)
+        image_offset = torch.tensor(
+            [(padded_w - width) // 2, (padded_h - height) // 2], device=raw["loc"].device
+        )
+        projected = (mesh["v2d"][0] - square_offset) / scale - image_offset
+        bounds = torch.cat([projected.amin(0), projected.amax(0)]).float().cpu().numpy()
+        bounds[[0, 2]] = np.clip(bounds[[0, 2]], 0, width - 1)
+        bounds[[1, 3]] = np.clip(bounds[[1, 3]], 0, height - 1)
+
+        intrinsic = raw["K_det"][person].float().clone()
+        intrinsic[:2, 2] -= square_offset
+        intrinsic[:2] /= scale
+        pose = raw["rotvec"][person]
+        params = {
+            "betas": raw["shape"][person],
+            "root_pose": pose[0], "body_pose": pose[1:22],
+            "lhand_pose": pose[22:37], "rhand_pose": pose[37:52], "jaw_pose": pose[52],
+            "leye_pose": torch.zeros_like(pose[0]), "reye_pose": torch.zeros_like(pose[0]),
+            "expr": self.expression_mapping.to(pose.device) @ raw["expression"][person].float(),
+            "trans": mesh["transl_pelvis"][0, 0],
+            "focal": intrinsic[[0, 1], [0, 1]], "princpt": intrinsic[:2, 2],
+            "img_size_wh": torch.tensor([padded_w, padded_h]),
+        }
+        params = {key: value.detach().float().cpu() for key, value in params.items()}
+        params["pad_ratio"] = self.pad_ratio
+        return params, Bbox(bounds.tolist(), mode="whwh")
+
+    @torch.no_grad()
+    def prepare_motion_video(self, video_path, motion_size=3000, debug_viz=False, frame_ids=None):
+        """Estimate video motion and return the prepared motion dictionary and its batched SMPL-X parameters."""
+        from decord import VideoReader
+        from core.runners.infer.utils import prepare_motion_seqs
+
+        reader = VideoReader(str(video_path))
+        frame_ids = list(range(len(reader))) if frame_ids is None else list(frame_ids)
+        motion_seqs, bbox_list, valid_ids = [], [], []
+        for frame_id in tqdm(frame_ids[:motion_size]):
+            params, bbox = self.estimate_motion(reader[frame_id].asnumpy())
+            if params is None:
+                continue
+            motion_seqs.append(params)
+            bbox_list.append(bbox)
+            valid_ids.append(frame_id)
+
+        motion_seqs = prepare_motion_seqs(
+            motion_seqs, bbox_list, motion_size=motion_size, debug_viz=debug_viz,
+        )
+        motion_seqs["frame_ids"] = valid_ids
+        motion_seqs["bbox_list"] = bbox_list
+        return motion_seqs, motion_seqs["smplx_params"]
 
 
 if __name__ == "__main__":

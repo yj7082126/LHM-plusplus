@@ -567,8 +567,9 @@ def _to_motion_batch_dict(c2ws, intrs, bg_colors, smplx_params, rgbs, vis_motion
 
 
 def render_smplx_mesh(
-    smplx_params, render_intrs, human_model_path="./pretrained_models/human_model_files"
+    smplx_params, render_intrs, offset_list=None, human_model_path="./pretrained_models/human_model_files"
 ):
+    """Render SMPL-X meshes, optionally undoing camera crop and resize transforms."""
     from core.models.rendering.smplx import smplx
     from core.models.rendering.smplx.vis_utils import render_mesh
 
@@ -622,7 +623,13 @@ def render_smplx_mesh(
     smplx_face = smplx_layer.faces.astype(np.int64)
     mesh_render_list = []
     for v_idx in range(num_view):
-        intr = render_intrs[v_idx]
+        intr = render_intrs[v_idx].clone()
+        if offset_list is not None:
+            scale_x, scale_y, offset_x, offset_y = offset_list[v_idx]
+            intr[0] /= scale_x
+            intr[1] /= scale_y
+            intr[0, 2] += offset_x
+            intr[1, 2] += offset_y
         cam_param = {
             "focal": torch.tensor([intr[0, 0], intr[1, 1]]),
             "princpt": torch.tensor([intr[0, 2], intr[1, 2]]),
@@ -829,6 +836,76 @@ def _process_mask_frame_for_eval(
         interpolation=cv2.INTER_AREA,
     )
     return intrinsic, crop_mask, [scale_x, scale_y, offset_x, offset_y], ori_size
+
+
+def prepare_motion_seqs(
+    motion_seqs, bbox_list, bg_color=1.0, aspect_standard=5 / 3,
+    tgt_size=420, multiply=14, motion_size=3000, res_scale=1.0, debug_viz=False,
+):
+    """Prepare motion cameras and crop sizes, optionally including SMPL-X preview frames in rgb."""
+    motion_seqs = motion_seqs[:motion_size]
+    c2ws, intrs, bg_colors, smplx_params, render_sizes, offset_list = [], [], [], [], [], []
+    ori_size = None
+
+    for smplx_raw_data, bbox in zip(motion_seqs, bbox_list[:motion_size]):
+        pad_ratio = float(smplx_raw_data["pad_ratio"])
+        padded_w, padded_h = smplx_raw_data["img_size_wh"]
+        width = round(float(padded_w) / (1 + pad_ratio))
+        height = round(float(padded_h) / (1 + pad_ratio))
+        resize_scale = 1024 / max(height, width)
+        resize_w, resize_h = int(width * resize_scale), int(height * resize_scale)
+        if res_scale != 1.0:
+            resize_w, resize_h = int(resize_w * res_scale), int(resize_h * res_scale)
+            resize_scale *= res_scale
+        if ori_size is None:
+            ori_size = (resize_h, resize_w)
+
+        smplx_param = _parse_smplx_param(smplx_raw_data)
+        c2w, intrinsic = _load_pose(smplx_param)
+        intrinsic = scale_intrs(intrinsic, resize_scale, resize_scale)
+        intrinsic[0, 2] -= (round((1 + pad_ratio) * resize_w) - resize_w) // 2
+        intrinsic[1, 2] -= (round((1 + pad_ratio) * resize_h) - resize_h) // 2
+
+        bbox = bbox.scale_bbox(width, height, resize_w, resize_h)
+        x_min, y_min, x_max, y_max = bbox.to_whwh().get_box()
+        x_min, x_max, y_min, y_max = _expand_bbox_and_clip(
+            x_min, x_max, y_min, y_max, scale=1.2, img_w=resize_w, img_h=resize_h
+        )
+        center_x, center_y = resize_w // 2, resize_h // 2
+        half_w = min(max(abs(center_x - x_min), abs(center_x - x_max)), center_x, resize_w - 1 - center_x)
+        half_h = min(max(abs(center_y - y_min), abs(center_y - y_max)), center_y, resize_h - 1 - center_y)
+        offset_x, offset_y = center_x - half_w, center_y - half_h
+        crop_h, crop_w = 2 * half_h, 2 * half_w
+        intrinsic[0, 2] -= offset_x
+        intrinsic[1, 2] -= offset_y
+
+        render_h, render_w = _snap_hw_to_multiply(
+            max(tgt_size * aspect_standard, crop_h), max(tgt_size, crop_w), multiply
+        )
+        scale_x, scale_y = render_w / crop_w, render_h / crop_h
+        intrinsic = scale_intrs(intrinsic, scale_x, scale_y)
+        if "expr" not in smplx_param:
+            smplx_param["expr"] = torch.zeros(100)
+
+        c2ws.append(c2w)
+        intrs.append(intrinsic)
+        bg_colors.append(bg_color)
+        smplx_params.append(smplx_param)
+        render_sizes.append((render_h, render_w))
+        offset_list.append([scale_x, scale_y, offset_x, offset_y])
+
+    c2ws, intrs = torch.stack(c2ws), torch.stack(intrs)
+    bg_colors = torch.tensor(bg_colors, dtype=torch.float32).unsqueeze(-1).repeat(1, 3)
+    smplx_params = _stack_smplx_params_list(smplx_params, smplx_params[0]["betas"])
+    rgb = render_smplx_mesh(smplx_params, intrs, offset_list=offset_list) if debug_viz else None
+    base = _to_motion_batch_dict(c2ws, intrs, bg_colors, smplx_params, [], False)
+    if debug_viz:
+        base["rgb"] = rgb
+    base["motion_seqs"] = motion_seqs
+    base["render_sizes"] = render_sizes
+    base["offset_list"] = offset_list
+    base["ori_size"] = ori_size
+    return base
 
 
 def prepare_motion_seqs_eval(

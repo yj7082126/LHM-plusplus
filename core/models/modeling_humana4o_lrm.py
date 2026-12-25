@@ -1121,6 +1121,97 @@ class ModelHumanA4OLRM(nn.Module):
         return opt_groups
 
     @torch.no_grad()
+    def reconstruct_avatar(self, image, ref_imgs_bool=None, debug_viz=False, betas=None):
+        """Reconstruct an avatar, optionally appending a neural front/side image using the supplied betas."""
+        batch_size, num_refs = image.shape[:2]
+        if ref_imgs_bool is None:
+            ref_imgs_bool = torch.ones(
+                (batch_size, num_refs), dtype=torch.bool, device=image.device
+            )
+
+        shape_dim = self.renderer.smplx_model.base_skinning.shape_param_dim
+        canonical_params = {
+            "betas": torch.zeros((batch_size, shape_dim), device=image.device),
+        }
+        query_points, canonical_params = self.renderer.get_query_points(
+            None, canonical_params, device=image.device
+        )
+
+        (latent_points, image_feats, motion_emb,
+         pos_emb, _, _) = self.forward_latent_points(
+            image, camera=None, query_points=query_points,
+            ref_imgs_bool=ref_imgs_bool,
+        )
+
+        self.renderer.hyper_step(10000000)
+        gs_model_list, query_points, canonical_params = self.renderer.forward_gs(
+            gs_hidden_features=latent_points,
+            query_points=query_points,
+            smplx_data=canonical_params,
+            additional_features={"image_feats": image_feats, "image": image[:, 0]},
+        )
+
+        outputs = (
+            gs_model_list, query_points, canonical_params["transform_mat_neutral_pose"],
+            latent_points, image_feats, motion_emb, pos_emb,
+        )
+        if not debug_viz:
+            return outputs
+
+        from core.structures.camera import Camera
+        from PIL import Image, ImageDraw
+
+        renderer, device = self.renderer, image.device
+        skinning = renderer.smplx_model.base_skinning
+        debug_params = {
+            key: torch.zeros((1, 3), device=device)
+            for key in ["root_pose", "jaw_pose", "leye_pose", "reye_pose", "trans"]
+        }
+        debug_params.update({
+            "body_pose": skinning.neutral_body_pose.to(device).unsqueeze(0),
+            "lhand_pose": torch.zeros((1, 15, 3), device=device),
+            "rhand_pose": torch.zeros((1, 15, 3), device=device),
+            "expr": torch.zeros((1, skinning.expr_param_dim), device=device),
+            "betas": torch.zeros((1, shape_dim), device=device),
+            "transform_mat_neutral_pose": query_points["transform_mat_to_null_pose"][0],
+        })
+        if betas is not None:
+            debug_params["betas"] = torch.as_tensor(betas, dtype=torch.float32, device=device).reshape(1, -1)
+        posed_models, _ = renderer.animate_gs_model(
+            gs_model_list[0], query_points["neutral_coords"][0], debug_params,
+            mesh_meta=query_points["mesh_meta"],
+        )
+
+        size = 504  # Divisible by the neural decoder's patch size.
+        renderer.device = device
+        intrinsic = torch.tensor([
+            [1.2 * size, 0, size / 2],
+            [0, 1.2 * size, size / 2],
+            [0, 0, 1],
+        ], device=device)
+        camera = Camera.from_c2w(torch.eye(4, device=device), intrinsic, size, size)
+        background = torch.ones(3, device=device)
+        canvas = Image.new("RGB", (2 * size, size + 24), "white")
+        draw = ImageDraw.Draw(canvas)
+        views = renderer._rotate_canonical(posed_models[0])[:2]
+
+        for i, (title, view) in enumerate(zip(["Front", "Side"], views)):
+            render_results = renderer.forward_single_view(
+                view, camera, background, features=latent_points[0],
+                patch_size=self.neural_renderer_patch_size,
+            )
+            render_features = render_results["comp_features"].permute(2, 0, 1).unsqueeze(0).unsqueeze(0)
+            predict_rgbs, _ = self.neural_renderer(
+                image_feats[:1], render_features, motion_emb[:1], size, size,
+                pos_emb_list=pos_emb[:1] if pos_emb is not None else None,
+            )
+            rgb = (predict_rgbs[0, 0].clamp(0, 1) * 255).to(torch.uint8).cpu().numpy()
+            canvas.paste(Image.fromarray(rgb), (i * size, 24))
+            draw.text((i * size + 8, 6), title, fill="black")
+
+        return (*outputs, np.asarray(canvas))
+
+    @torch.no_grad()
     def infer_single_view(
         self,
         image,
@@ -1293,6 +1384,9 @@ class ModelHumanA4OLRM(nn.Module):
         output_rgb=None,
         infer_output_renderer: str = "neural",
         return_gs_outputs: bool = False,
+        render_sizes=None,
+        empty_cache=False,
+        fp16_decoding=False,
     ):
         """
         Perform animation inference for Gaussian Splatting-based human rendering.
@@ -1310,8 +1404,12 @@ class ModelHumanA4OLRM(nn.Module):
             pos_emb (optional): Positional encoding, if used; defaults to None.
             pad_forward (bool, optional): If True, pad the input before forward pass. Defaults to False.
             offset_list (optional): List of offsets for animation, if any. Defaults to None.
-            mask_seqs (optional): List or tensor of foreground masks for each view. Defaults to None.
+            mask_seqs (optional): Masks supplying each view's render dimensions. Defaults to None.
+            render_sizes (optional): Per-view (height, width), taking precedence over mask_seqs.
+                Like mask_seqs, requires offset_list and output_rgb for crop restoration.
             output_rgb (optional): If provided, stores the output RGBs. Defaults to None.
+            empty_cache (bool): Clear unused CUDA allocations after each rendered view.
+            fp16_decoding (bool): Run the neural decoder under FP16 autocast.
             infer_output_renderer (str): ``"neural"`` applies the neural refinement decoder after
                 GS rasterization; ``"gs"`` uses Gaussian splat rasterization RGB (and mask if
                 available) only.
@@ -1342,14 +1440,17 @@ class ModelHumanA4OLRM(nn.Module):
         gs_rgb_chunks = []
         gs_mask_chunks = []
 
-        if mask_seqs is not None and offset_list is None:
-            raise ValueError("animation_infer(mask_seqs=...) requires offset_list")
+        if (mask_seqs is not None or render_sizes is not None) and offset_list is None:
+            raise ValueError("animation_infer(mask_seqs=... or render_sizes=...) requires offset_list")
 
         for view_idx in range(num_views):
-            if mask_seqs is not None:
-                mask = mask_seqs[view_idx]
-                mask_hw = _mask_any_to_hw_numpy(mask)
-                _render_h, _render_w = int(mask_hw.shape[0]), int(mask_hw.shape[1])
+            if mask_seqs is not None or render_sizes is not None:
+                if render_sizes is not None:
+                    _render_h, _render_w = map(int, render_sizes[view_idx])
+                else:
+                    mask = mask_seqs[view_idx]
+                    mask_hw = _mask_any_to_hw_numpy(mask)
+                    _render_h, _render_w = int(mask_hw.shape[0]), int(mask_hw.shape[1])
 
                 render_intr_view = render_intrs[:, view_idx : view_idx + 1]
                 intrs = render_intr_view
@@ -1372,41 +1473,42 @@ class ModelHumanA4OLRM(nn.Module):
                         raise RuntimeError(
                             "neural_render selected but model has no neural_renderer."
                         )
-                    if self.neural_renderer_input == "feats":
-                        # backup to ori space.
-                        predict_rgbs, predict_masks = self.neural_renderer(
-                            image_latents,
-                            render_results["comp_features"],
-                            motion_emb,
-                            int(_render_h),
-                            int(_render_w),
-                            pos_emb_list=pos_emb,
-                        )
-                    elif self.neural_renderer_input == "rgb+feats":
-                        renderer_inputs = torch.cat(
-                            [
+                    with torch.autocast("cuda", dtype=torch.float16, enabled=fp16_decoding):
+                        if self.neural_renderer_input == "feats":
+                            # backup to ori space.
+                            predict_rgbs, predict_masks = self.neural_renderer(
+                                image_latents,
                                 render_results["comp_features"],
-                                render_results["comp_rgb"],
-                            ],
-                            dim=2,
-                        )
-                        predict_rgbs, predict_masks = self.neural_renderer(
-                            image_latents,
-                            renderer_inputs,
-                            motion_emb,
-                            _render_h,
-                            _render_w,
-                            pos_emb_list=pos_emb,
-                        )
-                    else:
-                        raise NotImplementedError
+                                motion_emb,
+                                int(_render_h),
+                                int(_render_w),
+                                pos_emb_list=pos_emb,
+                            )
+                        elif self.neural_renderer_input == "rgb+feats":
+                            renderer_inputs = torch.cat(
+                                [
+                                    render_results["comp_features"],
+                                    render_results["comp_rgb"],
+                                ],
+                                dim=2,
+                            )
+                            predict_rgbs, predict_masks = self.neural_renderer(
+                                image_latents,
+                                renderer_inputs,
+                                motion_emb,
+                                _render_h,
+                                _render_w,
+                                pos_emb_list=pos_emb,
+                            )
+                        else:
+                            raise NotImplementedError
 
                     # predict_rgbs = predict_rgbs * predict_masks + (1-predict_masks)
 
                     scale_x, scale_y, offset_x, offset_y = offset_list[view_idx]
                     tw, th = _resize_dsize_tw_th(_render_w, _render_h, scale_x, scale_y)
                     predict_rgb = (
-                        predict_rgbs[0, 0].detach().cpu().numpy() * 255
+                        predict_rgbs[0, 0].detach().float().cpu().numpy() * 255
                     ).astype(np.uint8)
                     predict_rgb = cv2.resize(
                         predict_rgb,
@@ -1518,37 +1620,38 @@ class ModelHumanA4OLRM(nn.Module):
                         raise RuntimeError(
                             "neural_render selected but model has no neural_renderer."
                         )
-                    if self.neural_renderer_input == "feats":
-                        # backup to ori space.
-                        predict_rgbs, predict_masks = self.neural_renderer(
-                            image_latents,
-                            render_results["comp_features"],
-                            motion_emb,
-                            int(_render_h),
-                            int(_render_w),
-                            pos_emb_list=pos_emb,
-                        )
-                    elif self.neural_renderer_input == "rgb+feats":
-                        renderer_inputs = torch.cat(
-                            [
+                    with torch.autocast("cuda", dtype=torch.float16, enabled=fp16_decoding):
+                        if self.neural_renderer_input == "feats":
+                            # backup to ori space.
+                            predict_rgbs, predict_masks = self.neural_renderer(
+                                image_latents,
                                 render_results["comp_features"],
-                                render_results["comp_rgb"],
-                            ],
-                            dim=2,
-                        )
-                        predict_rgbs, predict_masks = self.neural_renderer(
-                            image_latents,
-                            renderer_inputs,
-                            motion_emb,
-                            _render_h,
-                            _render_w,
-                            pos_emb_list=pos_emb,
-                        )
-                    else:
-                        raise NotImplementedError
+                                motion_emb,
+                                int(_render_h),
+                                int(_render_w),
+                                pos_emb_list=pos_emb,
+                            )
+                        elif self.neural_renderer_input == "rgb+feats":
+                            renderer_inputs = torch.cat(
+                                [
+                                    render_results["comp_features"],
+                                    render_results["comp_rgb"],
+                                ],
+                                dim=2,
+                            )
+                            predict_rgbs, predict_masks = self.neural_renderer(
+                                image_latents,
+                                renderer_inputs,
+                                motion_emb,
+                                _render_h,
+                                _render_w,
+                                pos_emb_list=pos_emb,
+                            )
+                        else:
+                            raise NotImplementedError
 
                     predict_rgb = (
-                        predict_rgbs[0, 0].detach().cpu().numpy() * 255
+                        predict_rgbs[0, 0].detach().float().cpu().numpy() * 255
                     ).astype(np.uint8)
                     if predict_masks is not None:
                         predict_mask = _predict_mask_u8_hw(predict_masks[0, 0])
@@ -1580,7 +1683,8 @@ class ModelHumanA4OLRM(nn.Module):
                 )
 
             del render_results
-            torch.cuda.empty_cache()
+            if empty_cache:
+                torch.cuda.empty_cache()
 
         pred_rgbs = torch.cat(output, dim=0)
         pred_masks = torch.cat(output_mask, dim=0)

@@ -13,7 +13,6 @@ import shutil
 import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import ffmpegio
 import gradio as gr
 import imageio.v3 as iio
 import numpy as np
@@ -100,41 +99,6 @@ def resolve_cli_render_backend(
         )
         return "neural_render", gs_ok
     return "neural_render", gs_ok
-
-
-def get_motion_video_fps(
-    video_params: Union[str, Dict[str, Any]], default: int = DEFAULT_FPS
-) -> int:
-    """Get FPS from samurai_visualize.mp4 in the motion video directory.
-
-    The render FPS is determined by the motion video's samurai_visualize.mp4
-    to ensure temporal consistency with the source motion.
-
-    Args:
-        video_params: Path to the motion video (e.g. girl.mp4) or Gradio video
-            value. The samurai_visualize.mp4 is expected in the same directory.
-        default: Fallback FPS when samurai_visualize.mp4 is missing or invalid.
-
-    Returns:
-        FPS as int (rounded from video's frame_rate).
-    """
-    try:
-        path = video_params
-        if isinstance(video_params, dict):
-            path = video_params.get("path") or video_params.get("name") or ""
-        if not path or not isinstance(path, str):
-            return default
-        vst = ffmpegio.probe.video_streams_basic(path)
-        if not vst or "frame_rate" not in vst[0]:
-            return default
-        fr = vst[0]["frame_rate"]
-        if hasattr(fr, "numerator") and hasattr(fr, "denominator"):
-            fps_val = fr.numerator / fr.denominator if fr.denominator else default
-        else:
-            fps_val = float(fr) if fr else default
-        return max(1, round(fps_val))
-    except Exception:
-        return default
 
 
 def demo_lhmpp(
@@ -227,12 +191,10 @@ def demo_lhmpp(
             infer_output_renderer=APP_RENDER_BACKEND_MAP[backend_choice],
         )
 
-        render_fps_actual = get_motion_video_fps(video_params, default=render_fps)
-
         iio.imwrite(
             dump_video_path,
             rgbs,
-            fps=render_fps_actual,
+            fps=render_fps,
             codec=DEFAULT_VIDEO_CODEC,
             pixelformat=DEFAULT_PIXEL_FORMAT,
             bitrate=DEFAULT_VIDEO_BITRATE,

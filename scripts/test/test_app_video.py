@@ -36,7 +36,7 @@ from accelerate import Accelerator
 
 torch._dynamo.config.disable = True
 
-from app import get_motion_video_fps, prior_model_check
+from app import prior_model_check
 from scripts.download_motion_video import motion_video_check
 from core.utils.model_card import MODEL_CONFIG
 from core.utils.model_download_utils import AutoModelQuery
@@ -265,17 +265,11 @@ def main() -> None:
         device=device,
     )
 
-    # Get FPS (same as app.py: prefer samurai_visualize.mp4 in motion dir)
-    motion_dir = os.path.dirname(motion_video)
-    samurai_path = os.path.join(motion_dir, "samurai_visualize.mp4")
-    video_for_fps = samurai_path if os.path.isfile(samurai_path) else motion_video
-    render_fps = get_motion_video_fps(video_for_fps, default=args.render_fps)
-
-    print(f"[5/5] Saving video ({render_fps} fps) to {dump_video_path}...")
+    print(f"[5/5] Saving video ({args.render_fps} fps) to {dump_video_path}...")
     iio.imwrite(
         dump_video_path,
         rgbs,
-        fps=render_fps,
+        fps=args.render_fps,
         codec=DEFAULT_VIDEO_CODEC,
         pixelformat=DEFAULT_PIXEL_FORMAT,
         bitrate=DEFAULT_VIDEO_BITRATE,

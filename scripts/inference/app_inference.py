@@ -24,7 +24,7 @@ DEFAULT_BATCH_SIZE = 40
 def parse_app_configs(
     model_cards: Dict[str, Dict[str, str]],
 ) -> Tuple[DictConfig, DictConfig]:
-    """Parse model configuration from environment variables and config files.
+    """Parse configuration from the sole model card and its config file.
 
     Returns:
         A tuple of (cfg, cfg_train) containing merged configurations.
@@ -32,11 +32,7 @@ def parse_app_configs(
     cli_cfg = OmegaConf.create()
     cfg = OmegaConf.create()
 
-    app_model_name = os.environ.get("APP_MODEL_NAME")
-    if app_model_name is None:
-        raise NotImplementedError("APP_MODEL_NAME environment variable must be set")
-
-    model_card = model_cards[app_model_name]
+    model_card, = model_cards.values()
     model_path = model_card["model_path"]
     model_config = model_card["model_config"]
 

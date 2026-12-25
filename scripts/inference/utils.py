@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 import gradio as gr
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 
 SMPLX_EXPRESSION_DIM = 100
 from contextlib import contextmanager
@@ -176,6 +176,39 @@ def get_image_base64(path: str) -> str:
     with open(path, "rb") as f:
         encoded_string = base64.b64encode(f.read()).decode()
     return f"data:image/png;base64,{encoded_string}"
+
+
+def make_debug_video(imgs, motion_rgbs, rgbs, panel_size=(504, 420)):
+    """Combine reference images, SMPL-X motion, and rendered frames for comparison."""
+    width, height = panel_size
+    label_h = 24
+    tile_w, tile_h = width // 2, (2 * height - label_h) // 4
+    canvas = Image.new("RGB", (2 * width, 2 * height), "white")
+
+    draw = ImageDraw.Draw(canvas)
+    for title, x, y in [
+        ("Identity images", 0, 0),
+        ("SMPL-X motion", width, 0),
+        ("Final render", width, height),
+    ]:
+        draw.text((x + 8, y + 6), title, fill="black")
+
+    # Static identity grid: at most eight images, four rows by two columns.
+    for i, img in enumerate(imgs[:8]):
+        tile = ImageOps.pad(Image.fromarray(img), (tile_w, tile_h), color="white")
+        canvas.paste(tile, ((i % 2) * tile_w, label_h + (i // 2) * tile_h))
+
+    frames = []
+    for t in range(len(rgbs)):
+        frame = canvas.copy()
+        for video, y in [(motion_rgbs, 0), (rgbs, height)]:
+            tile = ImageOps.pad(
+                Image.fromarray(video[t]), (width, height - label_h), color="white"
+            )
+            frame.paste(tile, (width, y + label_h))
+        frames.append(np.asarray(frame))
+
+    return np.stack(frames)
 
 
 def get_available_device() -> str:
