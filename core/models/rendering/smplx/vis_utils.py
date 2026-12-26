@@ -87,7 +87,7 @@ def vis_keypoints(img, kps, alpha=1):
     return cv2.addWeighted(img, 1.0 - alpha, kp_mask, alpha, 0)
 
 
-def render_mesh(mesh, face, cam_param, bkg, blend_ratio=1.0, return_bg_mask=False):
+def render_mesh(mesh, face, cam_param, bkg, blend_ratio=1.0, return_bg_mask=False, bin_size=0):
 
     mesh = mesh.cuda()[None, :, :]
     face = torch.LongTensor(face.astype(np.int64)).cuda()[None, :, :]
@@ -111,7 +111,8 @@ def render_mesh(mesh, face, cam_param, bkg, blend_ratio=1.0, return_bg_mask=Fals
         image_size=torch.LongTensor(render_shape).cuda().view(1, 2),
     )
     raster_settings = RasterizationSettings(
-        image_size=render_shape, blur_radius=0.0, faces_per_pixel=1, bin_size=0
+        image_size=render_shape, blur_radius=0.0, faces_per_pixel=1, bin_size=bin_size,
+        max_faces_per_bin=face.shape[1] if bin_size != 0 else None,
     )
     rasterizer = MeshRasterizer(cameras=cameras, raster_settings=raster_settings).cuda()
     lights = PointLights(device="cuda")

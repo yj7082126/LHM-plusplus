@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GenHolo __ROLE__</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f3f4f6; color: #17212b; font: 15px system-ui, sans-serif; }
+  main { max-width: 1050px; margin: 24px auto; padding: 0 16px; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 23px; }
+  h2 { margin: 0; font-size: 16px; }
+  #state { background: #e4e9ef; padding: 6px 12px; border-radius: 20px; }
+  section { background: white; border: 1px solid #dce1e6; border-radius: 10px; overflow: hidden; }
+  .label { display: flex; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #eee; }
+  #video { position: relative; min-height: 220px; aspect-ratio: 16 / 9; background: white; }
+  #avatar { width: 100%; height: 100%; object-fit: contain; display: none; }
+  #waiting { position: absolute; inset: 0; display: grid; place-items: center; color: #6a7682; }
+  #statistics { margin-top: 16px; padding: 16px; }
+  #metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 16px 0; }
+  .metric span { display: block; font-size: 12px; color: #687682; }
+  .metric strong { display: block; margin-top: 3px; font-size: 22px; font-weight: 600; }
+  #details { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 20px; font-size: 13px; }
+  #note { color: #687682; font-size: 12px; margin-bottom: 0; }
+  @media (max-width: 650px) { #metrics { grid-template-columns: repeat(2, 1fr); }
+    #details { grid-template-columns: repeat(2, 1fr); } }
+</style>
+<main>
+  <header><h1>GenHolo __ROLE__</h1><span id="state">Starting</span></header>
+  <section aria-label="Live preview">
+    <div class="label"><h2 id="feed_title">Preview</h2><span id="frame">No frames yet</span></div>
+    <div id="video"><img id="avatar" src="/stream.mjpg" alt="Live preview">
+      <div id="waiting">Starting</div></div>
+  </section>
+  <section id="statistics" aria-label="Live statistics">
+    <h2>Live statistics</h2>
+    <div id="metrics"></div>
+    <div id="details"></div>
+    <p id="note"></p>
+  </section>
+</main>
+<script>
+  const state = document.getElementById('state');
+  const avatar = document.getElementById('avatar');
+  const waiting = document.getElementById('waiting');
+  const isSender = '__ROLE__' === 'sender';
+  document.getElementById('feed_title').textContent = isSender ? 'Input video / webcam' : 'Avatar';
+  document.getElementById('note').textContent = isSender
+    ? 'Preview shows processed input frames. Overlay and JPEG costs are separate from estimation. Preview frames stay in memory.'
+    : 'Statistics refresh twice per second. Rates are session averages. Capture → RGB excludes browser/display delay.';
+  const metricFields = isSender ? [
+    ['send_fps', 'Motion send rate', ' Hz'], ['estimate_ms', 'Pose estimation', ' ms'],
+    ['debug_overlay_ms', 'SMPL-X / FLAME overlay', ' ms'], ['send_kbps', 'Motion bandwidth', ' kbps'],
+    ['rtt_ms', 'Control RTT', ' ms'], ['receiver_render_fps', 'Receiver render rate', ' FPS'],
+    ['preview_age_ms', 'Capture → preview', ' ms'], ['gpu_allocated_gb', 'Sender GPU allocated', ' GB']
+  ] : [
+    ['render_fps', 'Avatar render rate', ' FPS'], ['receive_fps', 'Motion receive rate', ' Hz'],
+    ['render_ms', 'Prepare + render', ' ms'], ['sender_estimate_ms', 'Sender estimation', ' ms'],
+    ['receive_kbps', 'Motion bandwidth', ' kbps'], ['rtt_ms', 'Control RTT', ' ms'],
+    ['estimated_capture_to_present_ms', 'Capture → RGB (est.)', ' ms'],
+    ['gpu_allocated_gb', 'Receiver GPU allocated', ' GB']
+  ];
+  const detailFields = isSender ? [
+    ['processed_frames', 'Processed frames'], ['sent_packets', 'Sent updates'],
+    ['preview_frames', 'Preview frames'], ['capture_replaced', 'Replaced capture frames'],
+    ['source_fps', 'Source FPS'], ['source_frame_index', 'Video frame index'],
+    ['completed_loops', 'Completed loops'], ['last_sequence', 'Last sequence'],
+    ['jpeg_ms', 'JPEG encoding (ms)']
+  ] : [
+    ['rendered_frames', 'Rendered frames'], ['received_packets', 'Received updates'],
+    ['sequence_gaps', 'Missing / reordered'], ['obsolete_packets', 'Obsolete updates'],
+    ['invalid_packets', 'Invalid packets'], ['pose_replaced', 'Replaced render poses'],
+    ['sender_capture_replaced', 'Replaced capture frames'], ['last_update_age_ms', 'Last update age (ms)'],
+    ['last_sequence', 'Last sequence']
+  ];
+  for (const [key, label] of metricFields) {
+    const box = document.createElement('div');
+    box.className = 'metric';
+    box.innerHTML = `<span>${label}</span><strong id="${key}">—</strong>`;
+    document.getElementById('metrics').append(box);
+  }
+  for (const [key, label] of detailFields) {
+    const box = document.createElement('div');
+    box.innerHTML = `${label}: <b id="${key}">—</b>`;
+    document.getElementById('details').append(box);
+  }
+  avatar.onerror = () => setTimeout(() => { avatar.src = '/stream.mjpg?t=' + Date.now(); }, 1500);
+  async function update() {
+    try {
+      const response = await fetch('/stats', {cache: 'no-store'});
+      if (!response.ok) throw new Error('Statistics unavailable');
+      const s = await response.json();
+      s.sender_estimate_ms = s.sender?.estimate_ms;
+      s.sender_capture_replaced = s.sender?.capture_replaced;
+      s.receiver_render_fps = s.receiver?.render_fps;
+      s.gpu_allocated_gb = s.gpu_allocated_mb / 1000;
+      const label = (s.state || 'waiting_for_sender').replaceAll('_', ' ');
+      state.textContent = label;
+      state.style.background = s.state === 'streaming' ? '#d8f3e2' : '#e4e9ef';
+      waiting.textContent = s.error || label;
+      if ((isSender ? s.preview_frames : s.rendered_frames) > 0) {
+        avatar.style.display = 'block'; waiting.style.display = 'none';
+      }
+      document.getElementById('feed_title').textContent = isSender
+        ? 'Input video / webcam' + (s.overlay_smplx ? ' + SMPL-X / FLAME' : '') : 'Avatar';
+      document.getElementById('frame').textContent = s.last_frame_id === undefined
+        ? 'No processed frames yet' : `Capture ${s.last_frame_id} · ${s.avatar_id}`;
+      for (const [key, , unit] of metricFields) {
+        document.getElementById(key).textContent = Number.isFinite(s[key]) ? s[key].toFixed(1) + unit : '—';
+      }
+      for (const [key] of detailFields) {
+        document.getElementById(key).textContent = Number.isFinite(s[key])
+          ? (key === 'last_update_age_ms' ? s[key].toFixed(0) : s[key]) : '—';
+      }
+    } catch (error) { state.textContent = isSender ? 'Sender unavailable' : 'Receiver unavailable'; }
+    setTimeout(update, 500);
+  }
+  update();
+</script>
+</html>

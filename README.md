@@ -1,5 +1,8 @@
 # GenHolo: Live Telepresence of Humanoid Avatars
 
+The sender/receiver prototype, commands, wire protocol, and validation checklist are documented in
+[20261225_SMPLX_Telepresence_Prototype.md](20261225_SMPLX_Telepresence_Prototype.md).
+
 ## Default environment: `3davatar`
 
 Use the **`3davatar` Conda environment for all work in this repository**, including inference, evaluation, training experiments, notebooks, and package installation. It was installed and GPU-validated on this machine on **2026-12-19**.

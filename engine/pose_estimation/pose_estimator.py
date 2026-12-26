@@ -286,6 +286,50 @@ class PoseEstimator:
         return params, Bbox(bounds.tolist(), mode="whwh")
 
     @torch.no_grad()
+    def render_motion_overlay(self, img, params):
+        """Overlay the transmitted SMPL-X pose and FLAME expression in original-image coordinates."""
+        from core.models.rendering.smplx import smplx
+        from core.models.rendering.smplx.vis_utils import render_mesh
+
+        if not hasattr(self, "debug_smplx_layer"):
+            self.debug_smplx_layer = smplx.create(
+                str(self.model_path), "smplx", gender="neutral", num_betas=self.mhmr_model.num_betas,
+                num_expression_coeffs=100, use_pca=False, flat_hand_mean=True, use_face_contour=False,
+            ).to(self.device)
+            face_ids = np.load(self.model_path / "smplx/SMPL-X__FLAME_vertex_ids.npy")
+            with (self.model_path / "flame/FLAME_NEUTRAL.pkl").open("rb") as file:
+                flame = pickle.load(file, encoding="latin1")
+            self.debug_smplx_layer.expr_dirs[face_ids] = torch.as_tensor(
+                np.asarray(flame["shapedirs"])[:, :, 300:400].copy(), dtype=torch.float32, device=self.device,
+            )
+        values = {
+            key: torch.as_tensor(params[key], dtype=torch.float32, device=self.device).reshape(1, -1)
+            for key in ["root_pose", "body_pose", "lhand_pose", "rhand_pose", "jaw_pose",
+                        "leye_pose", "reye_pose", "betas", "expr", "trans"]
+        }
+        output = self.debug_smplx_layer(
+            global_orient=values["root_pose"], body_pose=values["body_pose"],
+            left_hand_pose=values["lhand_pose"], right_hand_pose=values["rhand_pose"],
+            jaw_pose=values["jaw_pose"], leye_pose=values["leye_pose"], reye_pose=values["reye_pose"],
+            betas=values["betas"], expression=values["expr"], transl=values["trans"],
+        )
+        height, width = img.shape[:2]
+        padded_w, padded_h = map(int, params["img_size_wh"])
+        camera = {
+            "focal": params["focal"],
+            "princpt": params["princpt"] - torch.tensor([(padded_w - width) // 2, (padded_h - height) // 2]),
+        }
+        rendered, background = render_mesh(
+            output.vertices[0], self.debug_smplx_layer.faces, camera, img,
+            return_bg_mask=True, bin_size=None,
+        )
+        foreground = background[..., 0] == 0
+        overlay = img.copy()
+        tint = rendered * np.asarray([0.3, 0.8, 1.0], dtype=np.float32)
+        overlay[foreground] = np.clip(0.5 * img[foreground] + 0.5 * tint[foreground], 0, 255).astype(np.uint8)
+        return overlay
+
+    @torch.no_grad()
     def prepare_motion_video(self, video_path, motion_size=3000, debug_viz=False, frame_ids=None):
         """Estimate video motion and return the prepared motion dictionary and its batched SMPL-X parameters."""
         from decord import VideoReader
