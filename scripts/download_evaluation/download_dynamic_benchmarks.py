@@ -26,6 +26,12 @@ import sys
 import tarfile
 from typing import Iterable, List, Optional, Sequence
 
+try:
+    from modelscope import snapshot_download
+except ImportError as error:
+    snapshot_download = None
+    _modelscope_import_error = error
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
@@ -129,12 +135,10 @@ def _copy_tree(src: str, output_dir: str) -> str:
 
 
 def download_from_modelscope(cache_dir: str) -> str:
-    try:
-        from modelscope import snapshot_download
-    except ImportError as ex:
+    if snapshot_download is None:
         raise ImportError(
             "modelscope is required. Install with: pip install modelscope"
-        ) from ex
+        ) from _modelscope_import_error
 
     os.makedirs(cache_dir, exist_ok=True)
     print(f"Downloading {MODELSCOPE_MODEL_ID} (ModelScope) -> cache {cache_dir} ...")

@@ -31,6 +31,17 @@ import shutil
 import sys
 import tarfile
 
+try:
+    from huggingface_hub import snapshot_download as hf_snapshot
+except Exception as error:
+    hf_snapshot = None
+    _hf_import_error = error
+
+try:
+    from modelscope import snapshot_download as ms_snapshot
+except ImportError:
+    ms_snapshot = None
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -59,7 +70,8 @@ def _download_assets(cache_dir: str) -> str:
     """
     # 1. Try HuggingFace
     try:
-        from huggingface_hub import snapshot_download as hf_snapshot
+        if hf_snapshot is None:
+            raise _hf_import_error
 
         print(f"Trying HuggingFace repo: {HF_MODEL_ID}")
         downloaded = hf_snapshot(repo_id=HF_MODEL_ID, cache_dir=cache_dir)
@@ -72,9 +84,7 @@ def _download_assets(cache_dir: str) -> str:
         )
 
     # 2. Fall back to ModelScope
-    try:
-        from modelscope import snapshot_download as ms_snapshot
-    except ImportError:
+    if ms_snapshot is None:
         print("modelscope is required. Install with: pip install modelscope")
         raise ImportError("modelscope is required for motion_video download") from None
 

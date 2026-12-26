@@ -5,6 +5,7 @@
 # @Time          : 2025-08-31 10:02:15
 # @Function      : Distributed 3D reconstruction pipeline
 
+import argparse
 import sys
 
 sys.path.append(".")
@@ -122,8 +123,6 @@ def run_mvsrecon(items, **params):
 
 
 def get_parse():
-    import argparse
-
     parser = argparse.ArgumentParser(description="")
     parser.add_argument("-i", "--input", required=True, help="input path")
     parser.add_argument("-o", "--output", required=True, help="output path")

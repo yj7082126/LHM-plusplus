@@ -23,6 +23,15 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from core.utils.model_card import (
+    HuggingFace_MODEL_CARD,
+    HuggingFace_Prior_MODEL_CARD,
+    ModelScope_MODEL_CARD,
+    ModelScope_Prior_MODEL_CARD,
+)
+from core.utils.model_download_utils import AutoModelQuery
+from scripts.download_motion_video import motion_video_check
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -80,8 +89,6 @@ def main() -> None:
     if not args.skip_asset:
         print("\n[1/3] Downloading assets (motion_video)...")
         try:
-            from scripts.download_motion_video import motion_video_check
-
             motion_video_check(save_dir=project_root, force=args.force_asset)
             print("  OK: motion_video")
         except Exception as e:
@@ -94,12 +101,6 @@ def main() -> None:
     if not args.skip_prior:
         print("\n[2/3] Downloading prior models...")
         try:
-            from core.utils.model_card import (
-                HuggingFace_Prior_MODEL_CARD,
-                ModelScope_Prior_MODEL_CARD,
-            )
-            from core.utils.model_download_utils import AutoModelQuery
-
             prior_names = set(HuggingFace_Prior_MODEL_CARD) | set(
                 ModelScope_Prior_MODEL_CARD
             )
@@ -117,12 +118,6 @@ def main() -> None:
     if not args.skip_models:
         print("\n[3/3] Downloading pretrained model weights...")
         try:
-            from core.utils.model_card import (
-                HuggingFace_MODEL_CARD,
-                ModelScope_MODEL_CARD,
-            )
-            from core.utils.model_download_utils import AutoModelQuery
-
             main_names = set(HuggingFace_MODEL_CARD) | set(ModelScope_MODEL_CARD)
             automodel = AutoModelQuery(save_dir=save_dir)
             for name in main_names:

@@ -13,6 +13,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
+from core.models import model_dict
 from core.utils.hf_hub import wrap_model_hub
 
 logger = logging.getLogger(__name__)
@@ -83,8 +84,6 @@ def build_app_model(cfg: DictConfig) -> torch.nn.Module:
     Returns:
         Loaded LHM model ready for inference.
     """
-    from core.models import model_dict
-
     model_cls = wrap_model_hub(model_dict["human_lrm_a4o"])
     model = model_cls.from_pretrained(cfg.model_name)
     return model

@@ -25,15 +25,15 @@ import math
 import os
 import sys
 import traceback
+import types
 
 import torch
 from accelerate import Accelerator
+from omegaconf import OmegaConf
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
-
-import types  # noqa: E402
 
 for _pkg, _rel in (
     ("core", "core"),
@@ -49,15 +49,20 @@ torch._dynamo.config.disable = True
 
 from core.datasets.evaluation.reconstruction_benchmark import (  # noqa: E402
     BENCHMARK_USE_DATA_SHAPE,
+    add_dna_benchmark_args,
     benchmark_case_time_length,
     build_lhm_from_model_card,
     build_multiview_motion_pack,
     build_reconstruction_benchmark_dataset,
-    add_dna_benchmark_args,
     configure_logging,
     default_output_root,
     gs_export_enabled,
     run_one_benchmark_item,
+)
+from core.utils.model_card import (
+    RECONSTRUCTION_MODEL_CONFIG,
+    ensure_reconstruction_benchmark_enabled,
+    require_reconstruction_model,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -138,11 +143,6 @@ def run_novel_view_inference(
 
 
 def main() -> None:
-    from core.utils.model_card import (
-        ensure_reconstruction_benchmark_enabled,
-        require_reconstruction_model,
-    )
-
     ensure_reconstruction_benchmark_enabled()
 
     args = get_parse()
@@ -152,9 +152,6 @@ def main() -> None:
     Accelerator()
 
     if args.debug:
-        from omegaconf import OmegaConf
-        from core.utils.model_card import RECONSTRUCTION_MODEL_CONFIG
-
         rel = RECONSTRUCTION_MODEL_CONFIG[args.model_name]
         train_yaml = rel if os.path.isabs(rel) else os.path.join(_REPO_ROOT, rel)
         cfg_train = OmegaConf.load(train_yaml)

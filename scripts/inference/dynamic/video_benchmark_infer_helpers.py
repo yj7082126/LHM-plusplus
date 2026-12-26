@@ -11,6 +11,7 @@ Upstream references: ``infer_eval_video_benchmark.obtain_motion_sequence``,
 from __future__ import annotations
 
 import glob
+import json
 import logging
 import os
 import sys
@@ -71,8 +72,6 @@ def _cfg_ref_source_height(cfg: Any, default: int) -> int:
 
 def obtain_motion_sequence_from_paths(motion_paths: Sequence[str]) -> List[Dict[str, Any]]:
     """Load SMPL-X (+ optional FLAME) JSON files in path order."""
-    import json
-
     smplx_list: List[Dict[str, Any]] = []
     for motion in motion_paths:
         with open(motion) as reader:

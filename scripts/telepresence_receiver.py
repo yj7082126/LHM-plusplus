@@ -12,9 +12,22 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import torch
+from accelerate import PartialState
+from PIL import Image
 
+from core.models import ModelHumanA4OLRM
+from core.runners.infer.utils import prepare_motion_seqs
+from core.structures.bbox import Bbox
+from core.utils.hf_hub import wrap_model_hub
 from engine.telepresence import (
-    ASSET_FILES, PACKET_SIZE, PROFILE, VERSION, ControlChannel, LatestValue, decode_motion,
+    ASSET_FILES,
+    PACKET_SIZE,
+    PROFILE,
+    VERSION,
+    ControlChannel,
+    LatestValue,
+    decode_motion,
 )
 from engine.telepresence_viewer import TelepresenceViewer
 
@@ -133,14 +146,6 @@ if __name__ == "__main__":
         if mismatch:
             control.send({"type": "ERROR", "mismatch": mismatch})
             raise ValueError(f"Incompatible session fields: {mismatch}")
-
-        import torch
-        from accelerate import PartialState
-        from PIL import Image
-        from core.models import ModelHumanA4OLRM
-        from core.runners.infer.utils import prepare_motion_seqs
-        from core.structures.bbox import Bbox
-        from core.utils.hf_hub import wrap_model_hub
 
         torch._dynamo.config.disable = True
         PartialState()

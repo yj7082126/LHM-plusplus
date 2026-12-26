@@ -11,8 +11,18 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import torch
+from PIL import Image
 
-from engine.telepresence import ASSET_FILES, PROFILE, VERSION, ControlChannel, LatestValue, encode_motion
+from engine.pose_estimation.pose_estimator import PoseEstimator
+from engine.telepresence import (
+    ASSET_FILES,
+    PROFILE,
+    VERSION,
+    ControlChannel,
+    LatestValue,
+    encode_motion,
+)
 from engine.telepresence_viewer import TelepresenceViewer
 
 
@@ -91,10 +101,6 @@ if __name__ == "__main__":
     if args.loop and isinstance(source, int):
         parser.error("--loop requires a video file")
     args.debug_window = args.debug_window or args.debug_overlay_smplx
-
-    import torch
-    from PIL import Image
-    from engine.pose_estimation.pose_estimator import PoseEstimator
 
     torch._dynamo.config.disable = True
     if args.device.startswith("cuda"):

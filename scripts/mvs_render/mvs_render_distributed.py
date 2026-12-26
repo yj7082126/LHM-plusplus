@@ -5,6 +5,7 @@
 # @Time          : 2025-08-31 10:02:15
 # @Function      : Distributed MVS rendering pipeline
 
+import argparse
 import sys
 
 sys.path.append(".")
@@ -91,8 +92,6 @@ def run_mvsrender(items, **params):
 
 
 def get_parse():
-    import argparse
-
     parser = argparse.ArgumentParser(description="")
     parser.add_argument("-i", "--input", required=True, help="input path")
     parser.add_argument("-o", "--output", required=True, help="output path")

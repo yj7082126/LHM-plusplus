@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from typing import Dict, List, Optional
 
 import gradio as gr
@@ -17,8 +18,13 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageOps
 
+try:
+    from core.utils.preprocess import Preprocessor
+except ImportError as error:
+    Preprocessor = None
+    _preprocessor_import_error = error
+
 SMPLX_EXPRESSION_DIM = 100
-from contextlib import contextmanager
 
 
 def get_smplx_params(
@@ -123,8 +129,8 @@ def prepare_working_dir() -> tempfile.TemporaryDirectory:
 
 def init_preprocessor() -> None:
     """Initialize the global preprocessor for image preprocessing."""
-    from core.utils.preprocess import Preprocessor
-
+    if Preprocessor is None:
+        raise _preprocessor_import_error
     global preprocessor
     preprocessor = Preprocessor()
 

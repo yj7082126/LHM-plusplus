@@ -7,31 +7,42 @@
 #                  Given specific motion sequences.
 #                  We reenattach the motion sequences to the corresponding human body.
 
+import argparse
+import glob
+import json
 import os
 import sys
-
-sys.path.append("./")
 import time
+from typing import Dict, Optional, Tuple
 
 import cv2
 import numpy as np
-import torch
-
-torch._dynamo.config.disable = True
-import glob
-import json
-from typing import Dict, Optional, Tuple
-
 import torch
 from accelerate import Accelerator
 from omegaconf import DictConfig, OmegaConf
 from PIL import Image
 
+sys.path.append("./")
+torch._dynamo.config.disable = True
+
+from core.datasets.video_human_dataset_a4o import VideoHumanA4ODatasetEval
+from core.datasets.video_in_the_wild_dataset import VideoInTheWildEval
+from core.datasets.video_in_the_wild_web_dataset import (
+    WebInTheWildEval,
+    WebInTheWildHeurEval,
+)
+from core.models import model_dict
 from core.runners.infer.utils import (
     prepare_motion_seqs_cano,
     prepare_motion_seqs_eval,
 )
 from core.utils.hf_hub import wrap_model_hub
+
+try:
+    from core.datasets.video_human_lhm_dataset_a4o import VideoHumanLHMA4ODatasetEval
+except ImportError as error:
+    VideoHumanLHMA4ODatasetEval = None
+    _lhm_dataset_import_error = error
 
 
 def resize_with_padding(images, target_size):
@@ -183,8 +194,6 @@ def obtain_motion_sequence(motion_seqs):
 
 
 def _build_model(cfg):
-    from core.models import model_dict
-
     hf_model_cls = wrap_model_hub(model_dict["human_lrm_a4o"])
     model = hf_model_cls.from_pretrained(cfg.model_name)
 
@@ -507,31 +516,23 @@ def lhm_validation_inference(
     dataset_config = DATASETS_CONFIG[exp_name]
     kwargs = {}
     if exp_name == "eval" or exp_name == "eval_train":
-        from core.datasets.video_human_lhm_dataset_a4o import (
-            VideoHumanLHMA4ODatasetEval as VideoDataset,
-        )
+        if VideoHumanLHMA4ODatasetEval is None:
+            raise _lhm_dataset_import_error
+        VideoDataset = VideoHumanLHMA4ODatasetEval
     elif "in_the_wild" in exp_name:
-        from core.datasets.video_in_the_wild_dataset import (
-            VideoInTheWildEval as VideoDataset,
-        )
+        VideoDataset = VideoInTheWildEval
 
         kwargs["heuristic_sampling"] = True
     elif "hweb" in exp_name:
-        from core.datasets.video_in_the_wild_web_dataset import (
-            WebInTheWildHeurEval as VideoDataset,
-        )
+        VideoDataset = WebInTheWildHeurEval
 
         kwargs["heuristic_sampling"] = False
     elif "web" in exp_name:
-        from core.datasets.video_in_the_wild_web_dataset import (
-            WebInTheWildEval as VideoDataset,
-        )
+        VideoDataset = WebInTheWildEval
 
         kwargs["heuristic_sampling"] = False
     else:
-        from core.datasets.video_human_dataset_a4o import (
-            VideoHumanA4ODatasetEval as VideoDataset,
-        )
+        VideoDataset = VideoHumanA4ODatasetEval
 
     dataset = VideoDataset(
         root_dirs=dataset_config["root_dirs"],
@@ -650,19 +651,15 @@ def lhm_validation_inference_gs(
     dataset_config = DATASETS_CONFIG[exp_name]
     kwargs = {}
     if exp_name == "eval" or exp_name == "eval_train":
-        from core.datasets.video_human_lhm_dataset_a4o import (
-            VideoHumanLHMA4ODatasetEval as VideoDataset,
-        )
+        if VideoHumanLHMA4ODatasetEval is None:
+            raise _lhm_dataset_import_error
+        VideoDataset = VideoHumanLHMA4ODatasetEval
     elif "in_the_wild" in exp_name:
-        from core.datasets.video_in_the_wild_dataset import (
-            VideoInTheWildEval as VideoDataset,
-        )
+        VideoDataset = VideoInTheWildEval
 
         kwargs["heuristic_sampling"] = True
     else:
-        from core.datasets.video_human_dataset_a4o import (
-            VideoHumanA4ODatasetEval as VideoDataset,
-        )
+        VideoDataset = VideoHumanA4ODatasetEval
 
     dataset = VideoDataset(
         root_dirs=dataset_config["root_dirs"],
@@ -788,8 +785,6 @@ def parse_configs() -> Tuple[DictConfig, str]:
 
 
 def get_parse():
-    import argparse
-
     parser = argparse.ArgumentParser(description="Inference_Config")
     parser.add_argument("-c", "--config", required=True, help="config file path")
     parser.add_argument("-w", "--ckpt", required=True, help="model checkpoint")

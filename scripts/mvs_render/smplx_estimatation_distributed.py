@@ -7,6 +7,7 @@
 
 """SMPL-X Estimation"""
 
+import argparse
 import sys
 
 sys.path.append(".")
@@ -25,8 +26,16 @@ import torch
 import trimesh
 from tqdm import tqdm
 
+from core.datasets.video_human_dataset_a4o import VideoHumanA4ODatasetEval
+from core.datasets.video_in_the_wild_dataset import VideoInTheWildEval
 from core.models.rendering.skinnings.constant import SMPLX_JOINTS
 from core.models.rendering.smplx import smplx
+
+try:
+    from core.datasets.video_human_lhm_dataset_a4o import VideoHumanLHMA4ODatasetEval
+except ImportError as error:
+    VideoHumanLHMA4ODatasetEval = None
+    _lhm_dataset_import_error = error
 
 DATASETS_CONFIG = {
     "dataset5": dict(
@@ -402,8 +411,6 @@ def run_smplx_estimation(items, **params):
 
 
 def get_parse():
-    import argparse
-
     parser = argparse.ArgumentParser(description="")
     parser.add_argument(
         "-i",
@@ -436,21 +443,15 @@ if __name__ == "__main__":
     dataset_config = DATASETS_CONFIG[exp_name]
     kwargs = {}
     if exp_name == "eval" or exp_name == "eval_train":
-        from core.datasets.video_human_lhm_dataset_a4o import (
-            VideoHumanLHMA4ODatasetEval as VideoDataset,
-        )
+        if VideoHumanLHMA4ODatasetEval is None:
+            raise _lhm_dataset_import_error
+        VideoDataset = VideoHumanLHMA4ODatasetEval
     elif "in_the_wild" in exp_name:
-        from core.datasets.video_in_the_wild_dataset import (
-            VideoInTheWildEval as VideoDataset,
-        )
+        VideoDataset = VideoInTheWildEval
 
         kwargs["heuristic_sampling"] = True
     else:
-        import pdb
-
-        from core.datasets.video_human_dataset_a4o import (
-            VideoHumanA4ODatasetEval as VideoDataset,
-        )
+        VideoDataset = VideoHumanA4ODatasetEval
 
     dataset = VideoDataset(
         root_dirs=dataset_config["root_dirs"],

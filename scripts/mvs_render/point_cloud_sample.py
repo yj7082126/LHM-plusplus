@@ -5,6 +5,7 @@
 # @Time          : 2025-08-31 10:02:15
 # @Function      : Point cloud sampling and EasySMPLX wrapper
 
+import argparse
 import sys
 
 sys.path.append(".")
@@ -22,11 +23,12 @@ import ipdb
 import numpy as np
 import torch
 import trimesh
+from pytorch3d.io import save_ply
+from tqdm import tqdm
+
 from core.models.rendering.mesh_utils import Mesh
 from core.models.rendering.skinnings.constant import SMPLX_JOINTS
 from core.models.rendering.smplx import smplx
-from pytorch3d.io import save_ply
-from tqdm import tqdm
 
 
 class EasySMPLX:
@@ -370,8 +372,6 @@ def run_sampling(items, **params):
 
 
 def get_parse():
-    import argparse
-
     parser = argparse.ArgumentParser(description="")
     parser.add_argument("-i", "--input", required=True, help="input path")
     parser.add_argument("-o", "--output", required=True, help="output path")

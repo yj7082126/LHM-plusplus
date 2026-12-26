@@ -34,8 +34,9 @@ import json
 import math
 import os
 import sys
-from pathlib import Path
+from collections import defaultdict
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,6 +47,15 @@ import numpy as np
 import torch
 from accelerate import Accelerator
 from PIL import Image
+
+from core.utils.app_utils import obtain_ref_imgs
+from core.utils.model_card import (
+    GS_RENDER_SUPPORTED_MODEL_NAMES,
+    MODEL_CONFIG,
+    model_supports_gs_render,
+)
+from core.utils.model_download_utils import AutoModelQuery
+from engine.pose_estimation.pose_estimator import PoseEstimator
 
 torch._dynamo.config.disable = True
 
@@ -68,13 +78,6 @@ def _load_module(unique_name: str, rel_path: str) -> Any:
 _ai = _load_module("_lhmpp_app_inference", "scripts/inference/app_inference.py")
 build_app_model = _ai.build_app_model
 parse_app_configs = _ai.parse_app_configs
-
-from core.utils.model_card import (
-    GS_RENDER_SUPPORTED_MODEL_NAMES,
-    MODEL_CONFIG,
-    model_supports_gs_render,
-)
-from core.utils.model_download_utils import AutoModelQuery
 
 
 def _require_gs_output_model(model_name: str) -> None:
@@ -330,8 +333,6 @@ def _stack_smplx_params_list_minimal(
     smplx_params_list: list[dict[str, torch.Tensor]], shape_param: torch.Tensor
 ) -> dict[str, torch.Tensor]:
     """Same as ``_stack_smplx_params_list`` in infer utils."""
-    from collections import defaultdict
-
     stacked: dict[str, list] = defaultdict(list)
     for sp in smplx_params_list:
         for k, v in sp.items():
@@ -714,9 +715,6 @@ def setup_loaders_and_inputs(args: argparse.Namespace):
     If ``--pose_dir`` points to one SMPL-X JSON, loads that frame only (no video / mask pipeline).
     """
     _require_gs_output_model(args.model_name)
-    from core.utils.app_utils import obtain_ref_imgs
-
-    from engine.pose_estimation.pose_estimator import PoseEstimator
 
     device = args.device
     dtype = torch.float32

@@ -45,9 +45,17 @@ from PIL import Image
 torch._dynamo.config.disable = True
 
 from app import prior_model_check
+from core.datasets.data_utils import SrcImagePipeline
+from core.utils.app_utils import get_motion_information, prepare_input_and_output
 from core.utils.model_card import MODEL_CONFIG
 from core.utils.model_download_utils import AutoModelQuery
+from engine.pose_estimation.pose_estimator import PoseEstimator
 from scripts.download_motion_video import motion_video_check
+from scripts.inference.app_inference import (
+    build_app_model,
+    inference_results,
+    parse_app_configs,
+)
 from scripts.inference.utils import easy_memory_manager
 
 # ==================== Configuration ====================
@@ -128,15 +136,6 @@ def main() -> None:
             "APP_TYPE": "infer.human_lrm_a4o",
             "NUMBA_THREADING_LAYER": "omp",
         }
-    )
-
-    from core.datasets.data_utils import SrcImagePipeline
-    from core.utils.app_utils import get_motion_information, prepare_input_and_output
-    from engine.pose_estimation.pose_estimator import PoseEstimator
-    from scripts.inference.app_inference import (
-        build_app_model,
-        inference_results,
-        parse_app_configs,
     )
 
     # Build model_cards (same as app.py): AutoModelQuery or --model_path override

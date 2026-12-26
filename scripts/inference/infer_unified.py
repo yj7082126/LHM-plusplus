@@ -28,6 +28,13 @@ torch._dynamo.config.disable = True
 
 from tqdm import tqdm
 
+from core.datasets.video_human_dataset_a4o import VideoHumanA4ODatasetEval
+from core.datasets.video_in_the_wild_dataset import VideoInTheWildEval
+from core.datasets.video_in_the_wild_web_dataset import (
+    WebInTheWildEval,
+    WebInTheWildHeurEval,
+)
+from core.models import model_dict
 from core.runners.infer.utils import prepare_motion_seqs, prepare_motion_seqs_eval
 from core.utils.hf_hub import wrap_model_hub
 from scripts.inference.utils import get_smplx_params, obtain_motion_sequence
@@ -137,8 +144,6 @@ def _build_model(cfg: DictConfig) -> torch.nn.Module:
     Returns:
         Loaded LHM model ready for inference.
     """
-    from core.models import model_dict
-
     model_cls = wrap_model_hub(model_dict["human_lrm_a4o"])
     model = model_cls.from_pretrained(cfg.model_name)
     return model
@@ -372,27 +377,19 @@ def inference_video_mode(
     dataset_kwargs = {}
 
     if "in_the_wild" in exp_name:
-        from core.datasets.video_in_the_wild_dataset import (
-            VideoInTheWildEval as VideoDataset,
-        )
+        VideoDataset = VideoInTheWildEval
 
         dataset_kwargs["heuristic_sampling"] = True
     elif "hweb" in exp_name:
-        from core.datasets.video_in_the_wild_web_dataset import (
-            WebInTheWildHeurEval as VideoDataset,
-        )
+        VideoDataset = WebInTheWildHeurEval
 
         dataset_kwargs["heuristic_sampling"] = False
     elif "web" in exp_name:
-        from core.datasets.video_in_the_wild_web_dataset import (
-            WebInTheWildEval as VideoDataset,
-        )
+        VideoDataset = WebInTheWildEval
 
         dataset_kwargs["heuristic_sampling"] = False
     else:
-        from core.datasets.video_human_dataset_a4o import (
-            VideoHumanA4ODatasetEval as VideoDataset,
-        )
+        VideoDataset = VideoHumanA4ODatasetEval
 
     # Initialize dataset
     dataset = VideoDataset(
@@ -555,9 +552,7 @@ def inference_benchmark_mode(
 
     # Select dataset class
     if exp_name == "eval":
-        from core.datasets.video_human_dataset_a4o import (
-            VideoHumanA4ODatasetEval as VideoDataset,
-        )
+        VideoDataset = VideoHumanA4ODatasetEval
     else:
         raise NotImplementedError(
             f"Dataset for exp_name='{exp_name}' not implemented for benchmark mode"
