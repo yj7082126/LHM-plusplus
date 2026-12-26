@@ -29,5 +29,3 @@ from .constants import (
 from .training import AverageMeter, compute_prf1, match_2d_greedy
 
 from .rot6d import axis_angle_to_rotation_6d, rotation_6d_to_axis_angle
-
-from .render import RendererUtil

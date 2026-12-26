@@ -1,0 +1,28 @@
+# Multi-HMR inference and motion-only sender; tested with Python 3.10.
+# Install in a separate Python 3.10 environment:
+# python -m pip install setuptools wheel
+# python -m pip install --no-build-isolation -r requirements-multihmr.txt
+# Chumpy's setup imports pip, so its source build needs the active build tools:
+# https://github.com/mattloper/chumpy/blob/master/setup.py
+# For NVIDIA CUDA 12.1, install PyTorch first using its official wheel index:
+# python -m pip install torch==2.3.0 --index-url https://download.pytorch.org/whl/cu121
+# https://pytorch.org/get-started/previous-versions/#v230
+#
+# Requires the local Multi-HMR checkpoint, SMPL-X assets, and FLAME assets.
+# Uses the vendored DINOv2 backbone; no third-party CUDA extensions are needed.
+# xFormers is optional and omitted; DINOv2 uses its standard attention implementation.
+# Visualization (--save-viz / --debug_overlay_smplx) and prepare_motion_video()
+# are outside this file's scope: they still require the full rendering/video environment.
+# Headless OpenCV supports capture/encoding and the browser preview without a desktop GUI.
+
+torch==2.3.0
+numpy==1.23.0
+opencv-python-headless==4.10.0.84
+Pillow==10.4.0
+einops==0.8.2
+roma==1.8.1
+smplx==0.1.28
+# Required when unpickling the supplied FLAME model; NumPy 1.23 retains its legacy aliases.
+chumpy==0.70
+scipy==1.13.1
+tqdm==4.66.4
