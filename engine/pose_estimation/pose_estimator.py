@@ -229,7 +229,7 @@ class PoseEstimator:
 
     @torch.no_grad()
     def estimate_motion(self, img):
-        """Estimate LHM++ motion parameters and a mesh bounding box in original-image coordinates."""
+        """Estimate motion, complete fully out-of-frame legs, and return a source-image mesh bounding box."""
         from core.structures.bbox import Bbox
 
         raw = self(img, is_shape=False)
@@ -262,6 +262,28 @@ class PoseEstimator:
         image_offset = torch.tensor(
             [(padded_w - width) // 2, (padded_h - height) // 2], device=raw["loc"].device
         )
+
+        # Visibility means inside the original image, not padding; occlusion is not estimated.
+        joints = (mesh["j2d"][0] - square_offset) / scale - image_offset
+        visible = (
+            (joints[:, 0] >= 0) & (joints[:, 0] < width)
+            & (joints[:, 1] >= 0) & (joints[:, 1] < height) & (mesh["j3d"][0, :, 2] > 0)
+        )
+        # SMPL-X indices: head/face, shoulders/arms; pelvis, hips, knees, ankles, feet, toes/heels.
+        upper_joints = [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 55, 56, 57, 58, 59]
+        lower_joints = [0, 1, 2, 4, 5, 7, 8, 10, 11, 60, 61, 62, 63, 64, 65]
+        pose = raw["rotvec"][person].clone()
+        if visible[upper_joints].any() and not visible[lower_joints].any():
+            # Preserve the root camera transform and upper body; replace only the hidden leg chains.
+            pose[[1, 2, 4, 5, 7, 8, 10, 11]] = 0
+            pose[[1, 2], 0] = -torch.pi / 2  # Hip flexion in SMPL-X local coordinates.
+            pose[[4, 5], 0] = torch.pi / 2  # Knee flexion; ankles and feet remain neutral.
+            mesh = layer(
+                pose.unsqueeze(0), raw["shape"][person:person + 1],
+                raw["loc"][person:person + 1], raw["dist"][person:person + 1], None,
+                K=raw["K_det"][person:person + 1], expression=raw["expression"][person:person + 1],
+            )
+
         projected = (mesh["v2d"][0] - square_offset) / scale - image_offset
         bounds = torch.cat([projected.amin(0), projected.amax(0)]).float().cpu().numpy()
         bounds[[0, 2]] = np.clip(bounds[[0, 2]], 0, width - 1)
@@ -270,7 +292,6 @@ class PoseEstimator:
         intrinsic = raw["K_det"][person].float().clone()
         intrinsic[:2, 2] -= square_offset
         intrinsic[:2] /= scale
-        pose = raw["rotvec"][person]
         params = {
             "betas": raw["shape"][person],
             "root_pose": pose[0], "body_pose": pose[1:22],
@@ -286,8 +307,8 @@ class PoseEstimator:
         return params, Bbox(bounds.tolist(), mode="whwh")
 
     @torch.no_grad()
-    def render_motion_overlay(self, img, params):
-        """Overlay the transmitted SMPL-X pose and FLAME expression in original-image coordinates."""
+    def render_motion_overlay(self, img, params, full_body=False):
+        """Overlay SMPL-X/FLAME on the source image and optionally append a full-body upper-left view."""
         from core.models.rendering.smplx import smplx
         from core.models.rendering.smplx.vis_utils import render_mesh
 
@@ -327,6 +348,32 @@ class PoseEstimator:
         overlay = img.copy()
         tint = rendered * np.asarray([0.3, 0.8, 1.0], dtype=np.float32)
         overlay[foreground] = np.clip(0.5 * img[foreground] + 0.5 * tint[foreground], 0, 255).astype(np.uint8)
+
+        if full_body:
+            from roma import rotvec_to_rotmat
+
+            # View from the person's left (+X), above (+Y), and front (+Z) in SMPL-X coordinates.
+            vertices = (output.vertices[0] - output.joints[0, 0]) @ rotvec_to_rotmat(values["root_pose"])[0]
+            forward = F.normalize(vertices.new_tensor([-1.0, -1.0, -1.0]), dim=0)
+            right = F.normalize(torch.cross(forward, vertices.new_tensor([0.0, 1.0, 0.0]), dim=0), dim=0)
+            down = torch.cross(forward, right, dim=0)
+            vertices = vertices @ torch.stack([right, down, forward]).T
+            vertices = vertices - (vertices.amin(0) + vertices.amax(0)) / 2
+
+            # Fit every vertex into a same-size panel with a 5% margin on each edge.
+            focal = max(height, width)
+            half_size = vertices.new_tensor([width, height]) * 0.45
+            distance = (focal * vertices[:, :2].abs() / half_size - vertices[:, 2:3]).amax()
+            distance = torch.maximum(distance, -vertices[:, 2].amin() + 0.1)
+            vertices[:, 2] += distance
+            camera = {
+                "focal": vertices.new_full((2,), focal),
+                "princpt": vertices.new_tensor([width / 2, height / 2]),
+            }
+            rendered = render_mesh(
+                vertices, self.debug_smplx_layer.faces, camera, np.full_like(img, 255), bin_size=None,
+            )
+            overlay = np.concatenate([overlay, np.clip(rendered, 0, 255).astype(np.uint8)], axis=1)
         return overlay
 
     @torch.no_grad()

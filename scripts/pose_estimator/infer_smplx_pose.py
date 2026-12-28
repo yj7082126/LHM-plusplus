@@ -26,8 +26,10 @@ if __name__ == "__main__":
     parser.add_argument("--assets-dir", type=Path, default="pretrained_models/human_model_files", help="Assets")
     parser.add_argument("--device", default="cuda:0", help="Inference device; visualization requires CUDA")
     parser.add_argument("--save-viz", action="store_true", help="Save SMPL-X/FLAME overlays")
+    parser.add_argument("--full-body", action="store_true", help="Append a full-body view; implies --save-viz")
     parser.add_argument("--max-frames", type=int, default=0, help="Frames per input; zero processes all frames")
     args = parser.parse_args()
+    args.save_viz = args.save_viz or args.full_body
     if args.max_frames < 0:
         parser.error("--max-frames must be nonnegative")
     if args.save_viz and not args.device.startswith("cuda"):
@@ -61,8 +63,9 @@ if __name__ == "__main__":
         try:
             if args.save_viz and not is_image:
                 height, width = frame.shape[:2]
+                render_width = width * 2 if args.full_body else width
                 writer = cv2.VideoWriter(
-                    str(output_dir / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height),
+                    str(output_dir / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (render_width, height),
                 )
                 assert writer.isOpened(), f"Cannot open video writer: {output_dir}"
 
@@ -84,11 +87,15 @@ if __name__ == "__main__":
                     # 3. Save the camera-aligned SMPL-X/FLAME overlay at the source frame rate.
                     if args.save_viz:
                         if params is not None:
-                            rgb = pose_estimator.render_motion_overlay(rgb, params)
+                            rgb = pose_estimator.render_motion_overlay(rgb, params, full_body=args.full_body)
                             frame = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                         else:
                             cv2.putText(frame, "No person detected", (20, 40),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+                            if args.full_body:
+                                frame = cv2.copyMakeBorder(
+                                    frame, 0, 0, 0, frame.shape[1], cv2.BORDER_CONSTANT, value=(255, 255, 255),
+                                )
                         if is_image:
                             assert cv2.imwrite(str(output_dir / "overlay.png"), frame)
                         else:
