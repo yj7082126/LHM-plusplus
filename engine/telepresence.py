@@ -8,12 +8,12 @@ import threading
 import numpy as np
 
 
-VERSION = 1
-MAGIC = b"GH01"
+VERSION = 2
+MAGIC = b"GH02"
 POSE = 1
 NO_PERSON = 2
 HEADER = struct.Struct("!4sBBHQIQI")
-PROFILE = "lhmpp_multihmr_896_L_flame100_v1"
+PROFILE = "lhmpp_multihmr_896_L_flame100_v2"
 ASSET_FILES = ("smplx/SMPLX_NEUTRAL.npz", "flame/FLAME_NEUTRAL.pkl")
 POSE_FIELDS = (
     ("root_pose", (3,)), ("body_pose", (21, 3)),
@@ -60,7 +60,6 @@ def decode_motion(data, session):
     if np.any(params["focal"] <= 0) or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
         raise ValueError("Invalid focal length or bounding box")
     params.update({
-        "betas": np.asarray(session["betas"], dtype=np.float32),
         "img_size_wh": session["padded_size_wh"], "pad_ratio": session["pad_ratio"],
     })
     packet.update(params=params, bbox=bbox)
@@ -68,7 +67,7 @@ def decode_motion(data, session):
 
 
 class ControlChannel:
-    """Exchange bounded, length-prefixed JSON messages over one TCP connection."""
+    """Exchange length-prefixed JSON control messages and binary motion on one TCP connection."""
 
     def __init__(self, connection):
         """Keep the connection and serialize writes from different threads."""
@@ -76,13 +75,15 @@ class ControlChannel:
         self.lock = threading.Lock()
 
     def send(self, message):
-        """Send a complete JSON message under the connection's write lock."""
-        data = json.dumps(message, allow_nan=False, separators=(",", ":")).encode()
+        """Serialize control dictionaries or send binary motion without interleaving concurrent writes."""
+        data = message if isinstance(message, bytes) else json.dumps(
+            message, allow_nan=False, separators=(",", ":"),
+        ).encode()
         with self.lock:
             self.socket.sendall(struct.pack("!I", len(data)) + data)
 
     def receive(self):
-        """Read one message, accounting for TCP's arbitrary chunk boundaries."""
+        """Read one JSON dictionary or binary motion packet across arbitrary TCP chunk boundaries."""
         parts = []
         size = 4
         for phase in range(2):
@@ -96,8 +97,8 @@ class ControlChannel:
             if phase == 0:
                 size, = struct.unpack("!I", data)
                 if not 0 < size <= 262144:
-                    raise ValueError("Invalid control message length")
-        return json.loads(parts[1])
+                    raise ValueError("Invalid TCP message length")
+        return parts[1] if parts[1].startswith(MAGIC) else json.loads(parts[1])
 
     def close(self):
         """Close the connection and interrupt a pending control read."""

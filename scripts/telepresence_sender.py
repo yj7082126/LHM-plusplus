@@ -10,9 +10,7 @@ import time
 from pathlib import Path
 
 import cv2
-import numpy as np
 import torch
-from PIL import Image
 
 from engine.pose_estimation.pose_estimator import PoseEstimator
 from engine.telepresence import (
@@ -81,10 +79,8 @@ if __name__ == "__main__":
     parser.add_argument("--input", default="0", help="Webcam index or video path")
     parser.add_argument("--receiver", default="127.0.0.1", help="Receiver IPv4 address or hostname")
     parser.add_argument("--port", type=int, default=5555, help="Receiver TCP control port")
+    parser.add_argument("--transport", choices=["udp", "tcp"], default="udp", help="Motion transport")
     parser.add_argument("--device", default="cuda:0", help="Multi-HMR device")
-    parser.add_argument("--identity", default="00000_yuliang", help="Reference-image identity prefix")
-    parser.add_argument("--identity_dir", default="assets/example_multi_images", type=Path, 
-                        help="Identity image directory")
     parser.add_argument("--assets_dir", default="pretrained_models/human_model_files", type=Path, 
                         help="Human-model asset directory")
     parser.add_argument("--max-frames", type=int, default=0, help="Capture limit; zero reads until stopped")
@@ -117,9 +113,10 @@ if __name__ == "__main__":
     if not isinstance(source, int):
         capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
     status = {
-        "state": "loading_estimator", "avatar_id": args.identity, "preview_frames": 0,
+        "state": "loading_estimator", "avatar_id": None, "preview_frames": 0,
         "processed_frames": 0, "sent_packets": 0, "sent_bytes": 0, "source_fps": fps,
         "overlay_smplx": args.debug_overlay_smplx,
+        "transport": args.transport,
     }
     viewer = TelepresenceViewer("0.0.0.0", args.debug_port, status, "sender") if args.debug_window else None
     if viewer is not None:
@@ -127,21 +124,18 @@ if __name__ == "__main__":
         status["preview_frames"] = 1
         print(f"Sender debug: http://localhost:{args.debug_port}/ (remote: use sender IP)", flush=True)
 
-    # 1. Load Multi-HMR and estimate the fixed identity from the shared reference image.
+    # 1. Load Multi-HMR for motion estimation independently of the receiver's identity.
     estimator = PoseEstimator(str(args.assets_dir), device=args.device)
-    references = sorted(Path(args.identity_dir).glob(f"{args.identity}_*.png"))
-    with torch.no_grad():
-        betas = estimator(np.asarray(Image.open(references[0]).convert("RGB"))).beta
     fingerprints = {
         name: hashlib.sha256((args.assets_dir / name).read_bytes()).hexdigest() 
         for name in ASSET_FILES
     }
     session = {
-        "type": "HELLO", "version": VERSION, "profile": PROFILE,
-        "session_id": secrets.randbits(64), "avatar_id": args.identity,
+        "type": "HELLO", "version": VERSION, "profile": PROFILE, "transport": args.transport,
+        "session_id": secrets.randbits(64),
         "rotation": "axis_angle_radians", "translation": "multihmr_camera_pelvis_meters",
         "expression": "flame_neutral_shapedirs_300_400", "asset_sha256": fingerprints,
-        "betas": np.asarray(betas).reshape(-1).tolist(), "source_size_wh": [width, height],
+        "source_size_wh": [width, height],
         "padded_size_wh": [round(width * (1 + estimator.pad_ratio)), round(height * (1 + estimator.pad_ratio))],
         "pad_ratio": estimator.pad_ratio, "source_fps": fps, "loop": args.loop,
         "source_frame_count": int(capture.get(cv2.CAP_PROP_FRAME_COUNT)),
@@ -150,8 +144,10 @@ if __name__ == "__main__":
     # 2. Negotiate the receiver's cached avatar before advancing the video or webcam.
     status["state"] = "waiting_for_receiver"
     connection = socket.create_connection((args.receiver, args.port), timeout=300)
+    if args.transport == "tcp":
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     control = ControlChannel(connection)
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if args.transport == "udp" else None
     latest, stop = LatestValue(), threading.Event()
     interrupted, failed = False, False
     record = None
@@ -162,11 +158,14 @@ if __name__ == "__main__":
     try:
         control.send(session)
         ready = control.receive()
-        if ready["type"] != "READY" or ready["session_id"] != session["session_id"]:
+        if (ready["type"] != "READY" or ready["session_id"] != session["session_id"]
+                or ready.get("transport", "udp") != args.transport):
             raise ValueError(f"Receiver rejected session: {ready}")
+        status["avatar_id"] = ready["avatar_id"]
         connection.settimeout(5)
-        destination = (connection.getpeername()[0], ready["udp_port"])
-        print(f"READY: {destination}, avatar={args.identity}, profile={PROFILE}", flush=True)
+        destination = (connection.getpeername()[0], ready["udp_port"]) if udp is not None else None
+        print(f"READY: {args.transport.upper()} {destination or connection.getpeername()}, "
+              f"avatar={status['avatar_id']}, profile={PROFILE}", flush=True)
         if args.record_dir:
             args.record_dir.mkdir(parents=True, exist_ok=True)
             record = (args.record_dir / "sender.jsonl").open("x")
@@ -218,9 +217,12 @@ if __name__ == "__main__":
             data = encode_motion(params, bounds, session["session_id"], sequence, capture_us, source_id)
             if stop.wait(max(0, last_send + 1 / 30 - time.monotonic())):
                 break
-            udp.sendto(data, destination)
+            if udp is None:
+                control.send(data)
+            else:
+                udp.sendto(data, destination)
             last_send = time.monotonic()
-            bytes_sent += len(data)
+            bytes_sent += len(data) + (4 if udp is None else 0)
             if record is not None:
                 record.write(json.dumps({
                     "sequence": sequence, "frame_id": source_id, "capture_us": capture_us,
@@ -292,7 +294,8 @@ if __name__ == "__main__":
         for worker in workers:
             worker.join(timeout=2)
         capture.release()
-        udp.close()
+        if udp is not None:
+            udp.close()
         if record is not None:
             record.close()
         elapsed = time.perf_counter() - started

@@ -20,6 +20,7 @@ from core.models import ModelHumanA4OLRM
 from core.runners.infer.utils import prepare_motion_seqs
 from core.structures.bbox import Bbox
 from core.utils.hf_hub import wrap_model_hub
+from engine.pose_estimation.pose_estimator import PoseEstimator
 from engine.telepresence import (
     ASSET_FILES,
     PACKET_SIZE,
@@ -42,34 +43,23 @@ def receive_updates(control, udp, session, latest, stop, stats):
     last_sequence = -1
     end_at = None
     last_ping = time.monotonic()
+    sockets = [control.socket] if udp is None else [udp, control.socket]
     try:
         while not stop.is_set() and (end_at is None or time.monotonic() < end_at):
-            readable, _, _ = select.select([udp, control.socket], [], [], 0.1)
-            if udp in readable:
+            readable, _, _ = select.select(sockets, [], [], 0.1)
+            data = None
+            if udp is not None and udp in readable:
                 data, peer = udp.recvfrom(PACKET_SIZE + 1)
                 if peer[0] != control.socket.getpeername()[0]:
                     continue
-                try:
-                    packet = decode_motion(data, session)
-                except ValueError as error:
-                    stats["invalid_packets"] += 1
-                    print(f"Rejected UDP packet: {error}", flush=True)
-                    continue
-                sequence = packet["sequence"]
-                if sequence <= last_sequence:
-                    stats["obsolete_packets"] += 1
-                    continue
-                stats["sequence_gaps"] += sequence - last_sequence - 1
-                last_sequence = sequence
-                stats["received_packets"] += 1
-                stats["received_bytes"] += len(data)
-                packet["received_us"] = time.monotonic_ns() // 1000
-                stats["last_received_us"] = packet["received_us"]
-                latest.put(packet)
             if control.socket in readable:
                 t1 = time.monotonic_ns() // 1000
                 message = control.receive()
-                if message["type"] == "END":
+                if isinstance(message, bytes):
+                    if udp is not None:
+                        raise ValueError("TCP motion received in a UDP session")
+                    data = message
+                elif message["type"] == "END":
                     stats["sent_packets"] = message["sent_packets"]
                     end_at = time.monotonic() + 0.25
                 elif message["type"] == "PING":
@@ -83,6 +73,24 @@ def receive_updates(control, udp, session, latest, stop, stats):
                     })
                 else:
                     raise ValueError(f"Unexpected control message: {message['type']}")
+            if data is not None:
+                try:
+                    packet = decode_motion(data, session)
+                except ValueError as error:
+                    stats["invalid_packets"] += 1
+                    print(f"Rejected motion packet: {error}", flush=True)
+                    continue
+                sequence = packet["sequence"]
+                if sequence <= last_sequence:
+                    stats["obsolete_packets"] += 1
+                    continue
+                stats["sequence_gaps"] += sequence - last_sequence - 1
+                last_sequence = sequence
+                stats["received_packets"] += 1
+                stats["received_bytes"] += len(data) + (4 if udp is None else 0)
+                packet["received_us"] = time.monotonic_ns() // 1000
+                stats["last_received_us"] = packet["received_us"]
+                latest.put(packet)
             if end_at is None and time.monotonic() - last_ping > 10:
                 raise TimeoutError("Sender heartbeat timed out")
         stats["missing_packets_estimate"] = (
@@ -98,10 +106,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="0.0.0.0", help="LAN interface to listen on")
     parser.add_argument("--port", type=int, default=5555, help="TCP control port; UDP uses port + 1")
-    parser.add_argument("--device", default="cuda", help="LHM++ device")
+    parser.add_argument("--transport", choices=["udp", "tcp"], default="udp", help="Motion transport")
+    parser.add_argument("--device", default="cuda:0", help="LHM++ device")
     parser.add_argument("--identity", default="00000_yuliang", help="Reference-image identity prefix")
-    parser.add_argument("--references", default="assets/example_multi_images", help="Identity image directory")
-    parser.add_argument("--assets", default="pretrained_models/human_model_files", help="Human-model assets")
+    parser.add_argument("--identity_dir", default="assets/example_multi_images", type=Path,
+                        help="Identity image directory")
+    parser.add_argument("--assets_dir", default="pretrained_models/human_model_files", type=Path,
+                        help="Human-model asset directory")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Local LHM++ checkpoint")
     parser.add_argument("--headless", action="store_true", help="Disable local desktop preview")
     parser.add_argument("--web-port", type=int, default=8080, help="Browser viewer port; 0 disables it")
@@ -114,9 +125,11 @@ if __name__ == "__main__":
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind((args.host, args.port))
     listener.listen(1)
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp.bind((args.host, args.port + 1))
-    print(f"Listening: TCP {args.host}:{args.port}, UDP {args.port + 1}", flush=True)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if args.transport == "udp" else None
+    if udp is not None:
+        udp.bind((args.host, args.port + 1))
+    detail = f", UDP {args.port + 1}" if udp is not None else " (control and motion)"
+    print(f"Listening: TCP {args.host}:{args.port}{detail}", flush=True)
     latest, stop = LatestValue(), threading.Event()
     worker, record, control = None, None, None
     interrupted, failed = False, False
@@ -124,6 +137,7 @@ if __name__ == "__main__":
         "received_packets": 0, "received_bytes": 0, "sequence_gaps": 0,
         "obsolete_packets": 0, "invalid_packets": 0, "rendered_frames": 0,
         "pose_replaced": 0, "tracking": False, "state": "waiting_for_sender", "avatar_id": args.identity,
+        "transport": args.transport,
     }
     viewer = TelepresenceViewer(args.host, args.web_port, stats) if args.web_port else None
     if viewer is not None:
@@ -133,16 +147,20 @@ if __name__ == "__main__":
     try:
         connection, peer = listener.accept()
         connection.settimeout(300)
+        if args.transport == "tcp":
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         control = ControlChannel(connection)
         stats["state"] = "loading_avatar"
         session = control.receive()
         fingerprints = {
-            name: hashlib.sha256((Path(args.assets) / name).read_bytes()).hexdigest() for name in ASSET_FILES
+            name: hashlib.sha256((Path(args.assets_dir) / name).read_bytes()).hexdigest() for name in ASSET_FILES
         }
-        expected = {"type": "HELLO", "version": VERSION, "profile": PROFILE, "avatar_id": args.identity,
+        expected = {"type": "HELLO", "version": VERSION, "profile": PROFILE,
                     "asset_sha256": fingerprints, "expression": "flame_neutral_shapedirs_300_400",
                     "rotation": "axis_angle_radians", "translation": "multihmr_camera_pelvis_meters"}
         mismatch = [key for key, value in expected.items() if session.get(key) != value]
+        if session.get("transport", "udp") != args.transport:
+            mismatch.append("transport")
         if mismatch:
             control.send({"type": "ERROR", "mismatch": mismatch})
             raise ValueError(f"Incompatible session fields: {mismatch}")
@@ -150,12 +168,18 @@ if __name__ == "__main__":
         torch._dynamo.config.disable = True
         PartialState()
         torch.cuda.set_device(torch.device(args.device))
+
+        # Estimate the receiver's fixed identity shape once from its own references.
+        references = sorted(Path(args.identity_dir).glob(f"{args.identity}_*.png"))
+        images = np.stack([np.asarray(Image.open(path).convert("RGB")) for path in references])
+        shape_estimator = PoseEstimator(str(args.assets_dir), device=args.device)
+        identity_betas = shape_estimator(images[0]).beta
+        del shape_estimator
+        betas = torch.as_tensor(identity_betas, dtype=torch.float32, device=args.device).unsqueeze(0)
+
         model = wrap_model_hub(ModelHumanA4OLRM).from_pretrained(args.model).to(args.device)
         model.eval()
-        references = sorted(Path(args.references).glob(f"{args.identity}_*.png"))
-        images = np.stack([np.asarray(Image.open(path).convert("RGB")) for path in references])
         images = torch.from_numpy(images / 255.0).permute(0, 3, 1, 2).float().to(args.device)
-        betas = torch.as_tensor(session["betas"], dtype=torch.float32, device=args.device).unsqueeze(0)
         (gs_model_list, query_points, neutral_transform, gs_hidden_features,
          image_latents, motion_emb, pos_emb) = model.reconstruct_avatar(images.unsqueeze(0), betas=betas)
         frame_params = {"betas": betas, "transform_mat_neutral_pose": neutral_transform}
@@ -163,9 +187,16 @@ if __name__ == "__main__":
         if args.record_dir:
             args.record_dir.mkdir(parents=True, exist_ok=True)
             record = (args.record_dir / "receiver.jsonl").open("x")
-            record.write(json.dumps({"session": session, "model": args.model, "fp16_decoding": True}) + "\n")
+            record.write(json.dumps({
+                "session": session, "avatar_id": args.identity, "betas": identity_betas.tolist(),
+                "model": args.model, "fp16_decoding": True,
+            }) + "\n")
         connection.settimeout(5)
-        control.send({"type": "READY", "session_id": session["session_id"], "udp_port": args.port + 1})
+        control.send({
+            "type": "READY", "session_id": session["session_id"],
+            "transport": args.transport, "udp_port": args.port + 1 if udp is not None else None,
+            "avatar_id": args.identity,
+        })
         worker = threading.Thread(
             target=receive_updates, args=(control, udp, session, latest, stop, stats), daemon=True,
         )
@@ -203,6 +234,7 @@ if __name__ == "__main__":
                         cv2.setWindowTitle("GenHolo", f"GenHolo - {status_text}")
                     continue
                 render_start = time.perf_counter()
+                packet["params"]["betas"] = identity_betas
                 motion = prepare_motion_seqs(
                     [packet["params"]], [Bbox(packet["bbox"].tolist(), mode="whwh")], debug_viz=False,
                 )
@@ -276,7 +308,8 @@ if __name__ == "__main__":
             control.close()
         if worker is not None:
             worker.join(timeout=2)
-        udp.close()
+        if udp is not None:
+            udp.close()
         listener.close()
         if record is not None:
             record.close()
