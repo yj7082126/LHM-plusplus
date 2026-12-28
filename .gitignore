@@ -55,6 +55,7 @@ Thumbs.db
 *.~*
 
 # User Setting
+/records/
 debug/
 evaluation/
 debug/app_test/
